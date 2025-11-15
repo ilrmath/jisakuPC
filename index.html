@@ -1,0 +1,580 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>クリックビルド：PC組立で学ぶ（見積り機能付き）</title>
+<style>
+  :root{
+    --bg:#0b1020; --panel:#101831; --panel-2:#0e1530; --border:#23335a; --accent:#5cc8ff;
+    --ok:#4ade80; --warn:#facc15; --err:#fb7185; --muted:#9fb2d9; --white:#eef6ff;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{
+    margin:0; background:radial-gradient(1200px 600px at 70% -10%, #14224e 0%, #0b1020 50%, #080e1e 100%);
+    color:var(--white); font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans JP", "Hiragino Kaku Gothic ProN", Meiryo, sans-serif;
+    display:flex; flex-direction:column; gap:12px; padding:12px; overflow:hidden;
+  }
+  header{
+    display:flex; gap:12px; align-items:center; justify-content:space-between; padding:10px 14px; border:1px solid var(--border);
+    background:linear-gradient(180deg, #14224eaa, #0f1833aa); border-radius:14px; backdrop-filter: blur(4px) saturate(110%);
+  }
+  header h1{font-size:20px; margin:0; letter-spacing:0.5px}
+  #app{display:grid; grid-template-columns: 300px 1fr 320px; gap:12px; height:calc(100% - 70px)} /* パレット幅を拡大 */
+  .panel{background:linear-gradient(180deg, var(--panel), var(--panel-2)); border:1px solid var(--border); border-radius:14px; padding:12px; overflow:auto}
+  
+  /* 左：組立ステップ */
+  #palette h2, #work h2, #info h2{font-size:15px; margin:0 0 10px 0; color:#cfe3ff}
+  .parts{display:grid; grid-template-columns:1fr; gap:10px}
+  .part{
+    padding:10px; border:1px dashed #395188; border-radius:12px; background:#0c1738;
+    user-select:none; transition: all .2s ease;
+    cursor: pointer;
+  }
+  .part:not(.locked):hover {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px #5cc8ff22;
+  }
+  .part.locked {
+    opacity: 0.4;
+    filter: saturate(0.5);
+    cursor: not-allowed;
+  }
+  .part.done {
+    border-style: solid;
+    border-color: var(--ok);
+    background: #4ade801a;
+    color: #a7f3d0;
+    cursor: default;
+  }
+  .part.done .icon { background: #166534; border-color: #22c55e; }
+  
+  .part-header { display: flex; align-items: center; gap: 10px; }
+  .part .icon{width:50px; height:50px; flex-shrink: 0; display:grid; place-items:center; border-radius:12px; background:#10224b; border:1px solid #2a4a8d; overflow:hidden;}
+  .part .icon svg{width:50px; height:auto; display:block; object-fit: contain;}
+  .part .label{font-size:14px; flex-grow: 1;}
+  .part .price { font-size: 14px; font-weight: bold; color: var(--warn); white-space: nowrap; }
+  .hint{font-size:12px; color:var(--muted)}
+  
+  /* ★プルダウンメニュー */
+  .part-select {
+    width: 100%;
+    background: #10224b;
+    color: var(--white);
+    border: 1px solid #2a4a8d;
+    border-radius: 8px;
+    padding: 6px 8px;
+    margin-top: 8px;
+    font-size: 13px;
+    cursor: pointer;
+  }
+  .part.locked .part-select { display: none; } /* ロック中は非表示 */
+  .part.done .part-select { display: none; } /* 完了後も非表示 */
+
+  /* 中央：ケース&モニタ */
+  #work{display:grid; grid-template-rows: auto 1fr; gap:10px}
+  .stage{display:grid; grid-template-columns: 1fr 320px; gap:12px; height:100%}
+  .case-wrap{position:relative; background:#0a122a; border:1px solid var(--border); border-radius:14px; padding:12px; overflow:hidden}
+  .case-title{font-size:13px; color:#cde1ff; margin-bottom:8px}
+  .pc-case{
+    position:relative; height:100%; width:100%;
+    display:grid; place-items:center; /* 中央にマザボを配置 */
+  }
+  
+  /* マザーボードSVGのコンテナ */
+  #mbContainer {
+    position: relative;
+    width: 90%;
+    /* ★修正: SVGのアスペクト比 (200:160 = 1.25) に合わせる */
+    max-width: 600px;
+    max-height: 480px;
+    aspect-ratio: 200 / 160; 
+  }
+  #mbContainer svg {
+    position: absolute;
+    top: 0; left: 0;
+    width: 100%; height: 100%;
+  }
+
+  /* 配置されるパーツのスタイル */
+  .placed-part {
+    position: absolute;
+    pointer-events: none;
+    z-index: 2; /* マザボより上 */
+    opacity: 0;
+    transform: scale(0.9);
+    animation: fadeIn .4s ease-out forwards;
+    /* ★CSSで座標を指定 */
+  }
+  @keyframes fadeIn {
+    to { opacity: 1; transform: scale(1); }
+  }
+  
+  /* ★マザーボードのSVG (viewBox='0 0 200 160') に合わせた座標 */
+  #placed-mb {
+    position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+    z-index: 1;
+    animation: fadeIn .4s ease-out forwards;
+  }
+  /* CPU: (id='mb-socket-cpu' x='70' y='20' w='60' h='50') */
+  #placed-cpu {
+    left: 35%; /* 70/200 */
+    top: 12.5%; /* 20/160 */
+    width: 30%; /* 60/200 */
+    height: 31.25%; /* 50/160 */
+  }
+  /* FAN: (id='mb-socket-fan' x='15' y='15' w='40' h='40') */
+  #placed-fan {
+    left: 7.5%; /* 15/200 */
+    top: 9.375%; /* 15/160 */
+    width: 20%; /* 40/200 */
+    height: 25%; /* 40/160 */
+  }
+  /* RAM: (id='mb-socket-ram-1' x='140' y='20' w='40' h='15') */
+  .placed-ram {
+    position: absolute;
+    width: 20%; /* 40/200 */
+    height: 9.375%; /* 15/160 */
+    left: 70%; /* 140/200 */
+    z-index: 3;
+    opacity: 0;
+    animation: fadeIn .4s ease-out forwards;
+  }
+  /* GPU: (id='mb-socket-gpu' x='20' y='90' w='160' h='20') */
+  #placed-gpu {
+    left: 10%; /* 20/200 */
+    top: 56.25%; /* 90/160 */
+    width: 80%; /* 160/200 */
+    height: 12.5%; /* 20/160 */
+    z-index: 3; /* RAMより手前 */
+  }
+  /* ★SSD: (id='mb-socket-ssd' x='120' y='120' w='60' h='30') 座標修正 */
+  #placed-ssd {
+    left: 60%; /* 120/200 */
+    top: 75%; /* 120/160 */
+    width: 30%; /* 60/200 */
+    height: 18.75%; /* 30/160 */
+  }
+
+  /* 右：モニタ */
+  .monitor{position:relative; border:2px solid #3a518a; border-radius:14px; background:#0a152f; display:grid; place-items:center; overflow:hidden}
+  .screen{width:92%; height:82%; border-radius:10px; border:1px solid #334a83; box-shadow: inset 0 0 50px #000; background:#03060f; display:grid; place-items:center; position:relative}
+  .screen .logo{font-weight:700; letter-spacing:2px; color:#0f1e3e;}
+  .stand{position:absolute; bottom:8px; width:40%; height:10px; background:#1a2d5a; border:1px solid #2a457d; border-radius:6px; left:30%}
+  .power-led{position:absolute; bottom:12px; right:10px; width:7px; height:7px; border-radius:50%; background:#133; box-shadow:0 0 6px #000}
+  .power-led.on{background:#14f195; box-shadow:0 0 14px #14f19599}
+
+  /* 起動アニメーション */
+  .boot{animation: bootFlash 1.2s ease-in-out, crt 2.2s ease-in-out 1.2s forwards}
+  @keyframes bootFlash{0%{background:#000} 15%{background:#fff} 30%{background:#0b1a38} 100%{background:#0b1a38}}
+  @keyframes crt{
+    0%{background:#001; color:#6df; text-shadow:0 0 8px #4af;}
+    40%{background:linear-gradient(#021, #013);}
+    100%{background:radial-gradient(800px 250px at 50% -60%, #1a2b55 0%, #071026 60%, #050b1a 100%); color:#def}
+  }
+  .boot-text{position:absolute; inset:0; padding:16px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; 
+    /* ★フォントサイズ調整 */
+    font-size:11px; 
+    line-height:1.6; 
+    white-space:pre-wrap; color:#9fd3ff;
+  }
+  .boot-text .price-label { color: var(--warn); }
+  .boot-text .pc-profile { color: var(--ok); font-size: 1.1em; }
+  .boot-text.hide{display:none}
+
+  /* 右：解説パネル */
+  #info .card{border:1px solid var(--border); background:#0c1738; border-radius:12px; padding:10px; margin-bottom:10px}
+  #info .card h3{margin:0 0 6px 0; font-size:14px}
+  #info .card p{margin:0; font-size:13px; color:#d6e7ff; line-height: 1.6;}
+  #info .card .desc-price { font-weight: bold; color: var(--warn); margin-top: 5px; }
+  
+</style>
+</head>
+<body>
+  <header>
+    <h1>クリックビルド：PC組立で学ぶ</h1>
+    <div class="badges">
+      <span class="badge">対象：中高生</span>
+      <span class="badge">学習時間：10〜15分</span>
+      <span class="badge">クリック方式</span>
+    </div>
+  </header>
+
+  <div id="app">
+    <!-- 左：組立ステップ -->
+    <section id="palette" class="panel" aria-label="組立ステップ">
+      <h2>① パーツを選んでクリック</h2>
+      <p class="hint">パーツを選んでから、クリックで配置しよう。</p>
+      <div class="parts">
+        <!-- ★パーツHTMLをJSで動的生成 -->
+      </div>
+      <div class="controls" style="margin-top:10px">
+        <button id="btnReset" title="最初からやり直し">リセット</button>
+      </div>
+    </section>
+
+    <!-- 中央：作業スペース -->
+    <section id="work" class="panel" aria-label="作業スペース">
+      <h2>② イラストで組み上がりを確認</h2>
+      <div class="stage">
+        <div class="case-wrap">
+          <div class="case-title">PCケース内部</div>
+          <div class="pc-case" id="pcCase">
+            <!-- マザーボードとパーツがJSでここに配置されます -->
+            <div id="mbContainer"></div>
+          </div>
+        </div>
+
+        <!-- 右：簡易モニタ表示（起動演出） -->
+        <div class="monitor" aria-label="モニタ">
+          <div class="screen" id="screen">
+            <div class="logo">NO SIGNAL</div>
+            <div class="boot-text hide" id="bootText"></div>
+          </div>
+          <div class="stand"></div>
+          <div class="power-led" id="powerLed" aria-hidden="true"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 右：解説パネル -->
+    <aside id="info" class="panel" aria-label="学習パネル">
+      <h2>③ パーツの役割を学ぶ</h2>
+      <div id="cards">
+        <!-- カードがJSで挿入されます -->
+      </div>
+    </aside>
+  </div>
+
+  <footer>© 2025 PC学習ラボ — この教材はブラウザだけで動作します。</footer>
+
+<script>
+(function(){
+  // ★修正: 削除されていた partsMeta を復元
+  const partsMeta = {
+    mb: {name:"マザーボード"},
+    cpu:{name:"CPU"},
+    fan:{name:"冷却ファン"}, // クーラー
+    ram:{name:"メインメモリ"}, // メモリ
+    gpu:{name:"グラフィックボード"},
+    ssd:{name:"SSD"}
+  };
+
+  // ==== 1. パーツデータベース ====
+  const partsDB = {
+    mb: [
+      { model: 'B-150M', maker: 'ASOS', price: 12000, desc: '標準的なマザーボード。基本機能を押さえた堅実なモデル。', color: '#1a503a' },
+      { model: 'Z-190 Gaming', maker: 'MSI', price: 21000, desc: 'ゲーミングモデル。高速な接続ポートや強力な電源回路を搭載。', color: '#6a2020' },
+      { model: 'Pro WS-200', maker: 'ASOS', price: 35000, desc: 'プロ向けモデル。高い安定性と拡張性を持つ。', color: '#202a6a' }
+    ],
+    cpu: [
+      { model: 'Core i3-100', maker: 'Intol', price: 18000, desc: '4コア/8スレッド。ネットや動画視聴、簡単な作業に最適。', color: '#60b0ff' },
+      { model: 'Ryzen 5-260', maker: 'BMD', price: 28000, desc: '6コア/12スレッド。快適な作業と、ほとんどのゲームが楽しめる。', color: '#ff8000' },
+      { model: 'Core i7-900K', maker: 'Intol', price: 45000, desc: '8コア/16スレッド。動画編集や最新ゲームもこなす高性能CPU。', color: '#ff4040' }
+    ],
+    fan: [ // クーラー
+      { model: 'Basic Cooler', maker: 'Intol', price: 2000, desc: 'CPU付属の標準クーラー。CPUを冷やす最低限の性能。', color: '#aaa' },
+      { model: 'KATANA', maker: 'Size', price: 4500, desc: 'サイドフロー型クーラー。高い冷却性能と静音性が人気。', color: '#ccc' },
+      { model: 'LiquidPro 240', maker: 'CoolerMax', price: 13000, desc: '簡易水冷クーラー。最強の冷却性能でCPUの性能を限界まで引き出す。', color: '#fff' }
+    ],
+    ram: [ // メモリ
+      { model: 'ValueRAM 16GB', maker: 'Kingfish', price: 9000, desc: '16GB (8GBx2)。標準的な容量。たいていの作業はこれでOK。', color: '#2a7c4a' },
+      { model: 'Vengeance 32GB', maker: 'Corsar', price: 17000, desc: '32GB (16GBx2)。動画編集や多くのアプリを同時に使うならコレ。', color: '#dddddd' },
+      { model: 'TridentZ 32GB RGB', maker: 'G.Skillz', price: 22000, desc: '32GB (16GBx2)。高性能なだけでなく、カッコよく光る！', color: '#ffaa00' }
+    ],
+    gpu: [ // グラフィックボード
+      { model: 'Onboard GFX', maker: 'CPU内蔵', price: 0, desc: 'CPUに内蔵されたグラフィックス。ゲームには不向き。', color: '#3a6a9b' },
+      { model: 'GTX 4050', maker: 'MVIDIA', price: 30000, desc: 'エントリーGPU。軽めのゲームや動画再生支援に。', color: '#a0dfff' },
+      { model: 'RTX 5070', maker: 'MVIDIA', price: 70000, desc: 'ミドルハイクラスGPU。ほとんどのゲームを高画質で楽しめる。', color: '#76ff03' }
+    ],
+    ssd: [
+      { model: 'P2 500GB', maker: 'Crusal', price: 6000, desc: '500GB。OSといくつかのアプリ、ゲームを入れるのに十分。', color: '#facc15' },
+      { model: '980 PRO 1TB', maker: 'Samsong', price: 13000, desc: '1TB (1000GB)。爆速！たくさんのゲームやデータを保存できる。', color: '#ff6600' },
+      { model: 'Blue 2TB', maker: 'WD', price: 20000, desc: '2TB (2000GB)。動画編集など、大容量データを扱うならコレ。', color: '#0066ff' }
+    ]
+  };
+
+  // ==== 2. イラストSVG ====
+  const SVGs = {
+    // ★SVG関数は色(color)を受け取れるように変更
+    cpu: (w=64, color='#60b0ff')=>`<svg viewBox='0 0 100 100' width='${w}' height='${w}' xmlns='http://www.w3.org/2000/svg'>
+      <rect x='10' y='10' width='80' height='80' rx='10' fill='#243a6e' stroke='#2a6bcf' stroke-width='4'/>
+      <rect x='25' y='25' width='50' height='50' rx='5' fill='${color}' opacity='0.9'/>
+      <path d='M38 50 C 35 40, 65 40, 62 50 C 65 60, 35 60, 38 50 Z' fill='none' stroke='#0b2a55' stroke-width='2' opacity='0.7'/>
+      ${Array.from({length:8}).map((_,i)=>`<rect x='${18+i*8}' y='4' width='4' height='8' rx='1' fill='#f2c04c'/>`).join('')}
+      ${Array.from({length:8}).map((_,i)=>`<rect x='${18+i*8}' y='88' width='4' height='8' rx='1' fill='#f2c04c'/>`).join('')}
+      ${Array.from({length:6}).map((_,i)=>`<rect x='4' y='${22+i*9}' width='8' height='4' rx='1' fill='#f2c04c'/>`).join('')}
+      ${Array.from({length:6}).map((_,i)=>`<rect x='88' y='${22+i*9}' width='8' height='4' rx='1' fill='#f2c04c'/>`).join('')}
+    </svg>`,
+    mb: (w=90, color='#1a503a')=>`<svg viewBox='0 0 200 160' width='${w}' height='${(typeof w === 'number') ? w*0.8 : w}' xmlns='http://www.w3.org/2000/svg'>
+      <rect x='5' y='5' width='190' height='150' rx='12' fill='${color}' stroke='#2a7c4a' stroke-width='3'/>
+      <rect id='mb-socket-cpu' x='70' y='20' width='60' height='50' rx='6' fill='#2f4f7a' stroke='#4b6da3' stroke-width='2'/>
+      <rect id='mb-socket-fan' x='15' y='15' width='40' height='40' rx='6' fill='#2f4f7a' opacity='0.5'/>
+      <rect id='mb-socket-ram-1' x='140' y='20' width='40' height='15' rx='3' fill='#3a6a9b'/>
+      <rect id='mb-socket-ram-2' x='140' y='40' width='40' height='15' rx='3' fill='#3a6a9b'/>
+      <rect id='mb-socket-gpu' x='20' y='90' width='160' height='20' rx='5' fill='#2f4f7a' stroke='#4b6da3' stroke-width='2'/>
+      <rect id='mb-socket-ssd' x='120' y='120' width='60' height='30' rx='5' fill='#2f4f7a' opacity='0.5'/>
+      <circle cx='170' cy='130' r='8' fill='#6a82a0'/><rect x='30' y='120' width='20' height='15' rx='3' fill='#6a82a0'/><rect x='55' y='125' width='10' height='10' rx='2' fill='#8c9ead'/><path d='M70 130 h10 v-15 h-10 z' fill='#6a82a0'/><circle cx='100' cy='140' r='5' fill='#5c6f8a'/><line x1='12' y1='10' x2='185' y2='155' stroke='#2a7c4a' stroke-width='1' opacity='0.3'/><line x1='185' y1='10' x2='12' y2='155' stroke='#2a7c4a' stroke-width='1' opacity='0.3'/>
+    </svg>`,
+    ram:(w=80, color='#2a7c4a')=>`<svg viewBox='0 0 200 40' width='${w}' height='${(typeof w === 'number') ? w*0.2 : w}' xmlns='http://www.w3.org/2000/svg'>
+      <rect x='2' y='2' width='196' height='36' rx='3' fill='${color}' stroke='#1a503a' stroke-width='1'/>
+      <defs><pattern id='pins' width='2.5' height='5' patternUnits='userSpaceOnUse'><rect width='2' height='5' fill='#f2c04c'/></pattern></defs>
+      <rect x='10' y='32' width='180' height='5' fill='url(#pins)'/><rect x='98' y='32' width='4' height='6' fill='#0b1020'/>
+      ${Array.from({length: 8}).map((_, i) => `<rect x='${12 + i * 22}' y='6' width='18' height='24' rx='2' fill='#111' stroke='#333'/>`).join('')}
+    </svg>`,
+    fan:(w=72, color='#aaa')=>`<svg viewBox='0 0 100 100' width='${w}' height='${w}' xmlns='http://www.w3.org/2000/svg'>
+      <rect x='8' y='8' width='84' height='84' rx='10' fill='#222' stroke='#444' stroke-width='3'/>
+      <circle cx='18' cy='18' r='3' fill='#888'/><circle cx='82' cy='18' r='3' fill='#888'/><circle cx='18' cy='82' r='3' fill='#888'/><circle cx='82' cy='82' r='3' fill='#888'/>
+      <circle cx='50' cy='50' r='36' fill='${color}' stroke='#888' stroke-width='2'/>
+      <g transform='translate(50 50)'>
+        ${Array.from({length: 7}).map((_, i) => `<path d='M 0 -8 C 15 -10, 25 0, 30 10 L 0 0 Z' fill='#ccc' transform='rotate(${i * (360 / 7)})'/>`).join('')}
+      </g>
+      <circle cx='50' cy='50' r='10' fill='#222' stroke='#000'/>
+    </svg>`,
+    ssd:(w=80, color='#facc15')=>`<svg viewBox='0 0 160 110' width='${w}' height='${(typeof w === 'number') ? w*0.7 : w}' xmlns='http://www.w3.org/2000/svg'>
+      <path d='M 18 100 L 142 100 L 152 90 L 28 90 Z' fill='#000' opacity='0.2'/>
+      <rect x='20' y='80' width='120' height='20' rx='5' fill='#222' stroke='#111'/>
+      <rect x='30' y='82' width='30' height='16' rx='2' fill='#111' stroke='#333'/><rect x='65' y='82' width='15' height='16' rx='2' fill='#111' stroke='#333'/>
+      <rect x='18' y='10' width='124' height='80' rx='8' fill='#aaa' stroke='#888' stroke-width='2'/>
+      <rect x='30' y='20' width='100' height='60' rx='5' fill='${color}' stroke='#e6b900'/>
+      <text x='80' y='55' font-size='24' fill='#222' font-weight='bold' text-anchor='middle'>SSD</text>
+      <line x1='60' y1='65' x2='100' y2='65' stroke='#222' stroke-width='2'/><line x1='60' y1='70' x2='100' y2='70' stroke='#222' stroke-width='2'/>
+      <circle cx='32' cy='24' r='4' fill='#888' stroke='#666'/><circle cx='128' cy='24' r='4' fill='#888' stroke='#666'/><circle cx='32' cy='76' r='4' fill='#888' stroke='#666'/><circle cx='128' cy='76' r='4' fill='#888' stroke='#666'/>
+    </svg>`,
+    gpu:(w=80, color='#3a6a9b')=>`<svg viewBox='0 0 240 110' width='${w}' height='${(typeof w === 'number') ? w*0.45 : w}' xmlns='http://www.w3.org/2000/svg'>
+      <rect x='5' y='15' width='230' height='70' rx='10' fill='${color}' stroke='#2a4a8d' stroke-width='3'/>
+      <rect x='15' y='10' width='210' height='70' rx='5' fill='#111' stroke='#333'/>
+      <circle cx='75' cy='45' r='30' fill='#222'/><g transform='translate(75 45)'>${Array.from({length: 9}).map((_, i) => `<path d='M 0 -4 C 12 -5, 20 0, 25 8 L 0 0 Z' fill='#1a1a1a' transform='rotate(${i * (360 / 9)})'/>`).join('')}</g><circle cx='75' cy='45' r='8' fill='#000'/>
+      <circle cx='165' cy='45' r='30' fill='#222'/><g transform='translate(165 45)'>${Array.from({length: 9}).map((_, i) => `<path d='M 0 -4 C 12 -5, 20 0, 25 8 L 0 0 Z' fill='#1a1a1a' transform='rotate(${i * (360 / 9)})'/>`).join('')}</g><circle cx='165' cy='45' r='8' fill='#000'/>
+      <rect x='70' y='85' width='100' height='20' rx='2' fill='#174a6f' stroke='#2a6bcf' stroke-width='1'/>
+      <defs><pattern id='g-pins' width='4' height='10' patternUnits='userSpaceOnUse'><rect width='3' height='10' fill='#f2c04c'/></pattern></defs>
+      <rect x='75' y='88' width='90' height='10' fill='url(#g-pins)'/><rect x='-5' y='10' width='20' height='75' rx='3' fill='#aaa' stroke='#888'/>
+    </svg>`
+  };
+
+  // ==== 3. DOM要素の取得 ====
+  const cards = document.getElementById('cards');
+  const partsContainer = document.querySelector('.parts');
+  const pcCase = document.getElementById('pcCase');
+  const mbContainer = document.getElementById('mbContainer');
+  const screen = document.getElementById('screen');
+  const bootText = document.getElementById('bootText');
+  const powerLed = document.getElementById('powerLed');
+
+  // ==== 4. 状態管理 ====
+  const partOrder = ['mb', 'cpu', 'fan', 'ram', 'gpu', 'ssd'];
+  let placed = {}; // 配置されたパーツのキーを管理
+  let currentBuild = {}; // 選択されたモデルの詳細を保存
+
+  // ==== 5. 初期化処理 ====
+
+  // 5.1 パレットと解説カードを動的生成
+  partOrder.forEach((key, index) => {
+    const models = partsDB[key];
+    const defaultModel = models[0];
+    
+    // 5.1.1 パレットの生成
+    const partDiv = document.createElement('div');
+    partDiv.className = 'part';
+    partDiv.dataset.part = key;
+    partDiv.tabIndex = 0;
+    
+    partDiv.innerHTML = `
+      <div class="part-header">
+        <div class="icon"></div>
+        <div class="label">
+          <b>${index + 1}. ${partsMeta[key].name}</b>
+          <div class="price">${defaultModel.price.toLocaleString()} 円</div>
+        </div>
+      </div>
+      <select class="part-select" data-part="${key}">
+        ${models.map((m, i) => `<option value="${i}">${m.maker} ${m.model}</option>`).join('')}
+      </select>
+    `;
+    partsContainer.appendChild(partDiv);
+    
+    // 5.1.2 解説カードの生成
+    const cardDiv = document.createElement('div');
+    cardDiv.className = 'card';
+    cardDiv.dataset.card = key;
+    cardDiv.innerHTML = `
+      <h3>${partsMeta[key].name}</h3>
+      <p class="desc">${defaultModel.desc}</p>
+      <p class="desc-price">${defaultModel.maker} ${defaultModel.model} (${defaultModel.price.toLocaleString()} 円)</p>
+    `;
+    cards.appendChild(cardDiv);
+
+    // 5.1.3 イベントリスナーの設定
+    const select = partDiv.querySelector('.part-select');
+    // ★修正: プルダウンのクリックが親に伝わらないようにする
+    select.addEventListener('click', (e) => e.stopPropagation());
+    select.addEventListener('change', () => updatePartSelection(key));
+    
+    // ★修正: 親DIVのクリックで配置
+    partDiv.addEventListener('click', () => placePart(key));
+
+    // 5.1.4 初期状態を更新
+    updatePartSelection(key); // SVGの色と価格を初期化
+  });
+
+  const partElements = document.querySelectorAll('.part'); // 生成後に取得
+
+  // 5.2 初期ロック状態
+  function updateStepLocks() {
+    partElements.forEach(el => {
+      const key = el.dataset.part;
+      if (placed[key]) {
+        el.classList.remove('locked');
+        el.classList.add('done');
+        return;
+      }
+      
+      let isLocked = true;
+      if (key === 'mb' && !placed['mb']) isLocked = false; // 1. MBは最初からOK
+      else if (placed['mb']) isLocked = false; // 2. MBが置かれていれば他はOK
+
+      el.classList.toggle('locked', isLocked);
+    });
+  }
+
+  // ==== 6. イベントハンドラ ====
+
+  // プルダウン変更時
+  function updatePartSelection(key) {
+    const partDiv = document.querySelector(`.part[data-part="${key}"]`);
+    if (!partDiv) return; // 念のため
+    const select = partDiv.querySelector('.part-select');
+    const icon = partDiv.querySelector('.icon');
+    const priceEl = partDiv.querySelector('.price');
+    const card = document.querySelector(`.card[data-card="${key}"]`);
+    
+    const selectedModel = partsDB[key][select.value];
+    
+    // アイコンのSVG色を更新
+    icon.innerHTML = SVGs[key](56, selectedModel.color);
+    // 価格を更新
+    priceEl.textContent = `${selectedModel.price.toLocaleString()} 円`;
+    // 解説カードを更新
+    if (card) {
+      card.querySelector('.desc').textContent = selectedModel.desc;
+      card.querySelector('.desc-price').textContent = `${selectedModel.maker} ${selectedModel.model} (${selectedModel.price.toLocaleString()} 円)`;
+    }
+  }
+
+  // パーツクリック（配置）時
+  function placePart(key) {
+    const partDiv = document.querySelector(`.part[data-part="${key}"]`);
+    if (partDiv.classList.contains('locked') || partDiv.classList.contains('done')) return;
+    
+    // 選択中のモデルを取得
+    const select = partDiv.querySelector('.part-select');
+    const selectedModel = partsDB[key][select.value];
+    currentBuild[key] = selectedModel; // ★ビルド情報に保存
+    
+    // 配置用SVGを生成
+    let div = document.createElement('div');
+    div.id = `placed-${key}`;
+    div.innerHTML = SVGs[key]('100%', selectedModel.color); // ★選択した色でSVGを生成
+
+    // 配置
+    if (key === 'mb') {
+        div.className = 'placed-part'; 
+        mbContainer.appendChild(div);
+    } else if (key === 'ram') {
+        const placedRamCount = document.querySelectorAll('.placed-ram').length;
+        div.className = 'placed-part placed-ram';
+        const ramTops = [12.5, 25]; // 20/160, 40/160
+        div.style.top = `${ramTops[placedRamCount] || ramTops[ramTops.length-1]}%`;
+        mbContainer.appendChild(div);
+    } else {
+        div.className = 'placed-part';
+        mbContainer.appendChild(div);
+    }
+    
+    // 状態更新
+    placed[key] = true;
+    updateStepLocks();
+    checkComplete();
+  }
+
+  // 完了チェック
+  function checkComplete(){
+    // ★ placedのキーの数がpartOrderの数と一致したら完了
+    if (Object.keys(placed).length === partOrder.length) {
+      boot();
+    }
+  }
+
+  // ★起動シーケンス (合計金額と評価を表示)
+  function boot(){
+    powerLed.classList.add('on');
+    screen.classList.add('boot');
+    
+    let totalPrice = 0;
+    for (const key in currentBuild) {
+        totalPrice += currentBuild[key].price;
+    }
+    
+    // PC評価
+    let profile = "";
+    if (totalPrice < 70000) profile = "エントリーPC\nネットや動画視聴に！";
+    else if (totalPrice < 130000) profile = "ミドルレンジPC\n快適作業＆軽めのゲームに！";
+    else if (totalPrice < 200000) profile = "高性能ゲーミングPC\nどんなゲームも快適！";
+    else profile = "モンスターPC\n最強のパフォーマンス！";
+
+    const lines = [
+      '[BIOS] System initializing...',
+      `CPU: ${currentBuild.cpu.model} OK`,
+      `Memory: ${currentBuild.ram.model} OK`,
+      `GPU: ${currentBuild.gpu.model} OK`,
+      `Storage: ${currentBuild.ssd.model} OK`,
+      'Booting OS... ✓',
+      'ようこそ！',
+      `\n<span class="price-label">合計金額: ${totalPrice.toLocaleString()} 円</span>`,
+      `<span class="pc-profile">${profile}</span>`
+    ];
+    
+    bootText.classList.remove('hide');
+    bootText.innerHTML = ''; // textContentからinnerHTMLに変更
+    let i=0;
+    const timer = setInterval(()=>{
+      if (i >= lines.length) {
+          clearInterval(timer);
+          return;
+      }
+      bootText.innerHTML += (lines[i] + '\n');
+      i++;
+    }, 420);
+  }
+
+  // リセット
+  document.getElementById('btnReset').addEventListener('click', ()=>{
+    placed = {};
+    currentBuild = {};
+    mbContainer.innerHTML = ''; // マザーボードと、その上のパーツを削除
+    
+    partElements.forEach(el => {
+      el.classList.remove('done');
+      // プルダウンをリセット
+      const select = el.querySelector('.part-select');
+      if(select) select.value = 0;
+      // 表示をリセット
+      updatePartSelection(el.dataset.part);
+    });
+    
+    screen.classList.remove('boot'); 
+    bootText.classList.add('hide'); 
+    bootText.innerHTML=''; 
+    powerLed.classList.remove('on');
+    
+    updateStepLocks(); // ロック状態を初期化
+  });
+
+  // 初期化
+  updateStepLocks(); // 起動時に実行
+
+})();
+</script>
+</body>
+</html>
